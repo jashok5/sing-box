@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -14,14 +15,20 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common"
+	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
-	E "github.com/sagernet/sing/common/exceptions"
 )
 
 func RegisterOutbound(registry *outbound.Registry) {
 	outbound.Register[option.ATPOutboundOptions](registry, C.TypeATP, NewOutbound)
 }
+
+var (
+	_ adapter.Lifecycle               = (*Outbound)(nil)
+	_ adapter.InterfaceUpdateListener = (*Outbound)(nil)
+	_ adapter.IdleConnectionKeeper    = (*Outbound)(nil)
+)
 
 type Outbound struct {
 	outbound.Adapter
@@ -39,6 +46,9 @@ type Outbound struct {
 	session           *sessionConn
 	resumeTicket      string
 	maintenanceCancel context.CancelFunc
+	maintenanceDone   chan struct{}
+	closed            bool
+	closeIdle         atomic.Bool
 }
 
 const (
@@ -76,7 +86,13 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	var tlsConfig tls.Config
 	var tlsDialer tls.Dialer
 	if options.TLS != nil && options.TLS.Enabled {
-		config, err := tls.NewClient(ctx, logger, options.Server, common.PtrValueOrDefault(options.TLS))
+		config, err := tls.NewClientWithOptions(tls.ClientOptions{
+			Context:        ctx,
+			Logger:         logger,
+			ServerAddress:  options.Server,
+			Options:        common.PtrValueOrDefault(options.TLS),
+			DomainResolver: options.DomainResolver,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -106,10 +122,32 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		tlsConfig:        tlsConfig,
 		tlsDialer:        tlsDialer,
 	}
-	maintainCtx, cancel := context.WithCancel(ctx)
-	o.maintenanceCancel = cancel
-	go o.maintainSessionLoop(maintainCtx)
 	return o, nil
+}
+
+func (o *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+	if stage == adapter.StartStateInitialize {
+		scope.Add(o.Close)
+	}
+	if stage != adapter.StartStateStart {
+		return nil
+	}
+	o.sessionMu.Lock()
+	defer o.sessionMu.Unlock()
+	if o.closed {
+		return net.ErrClosed
+	}
+	if o.maintenanceDone != nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(scope.Context())
+	o.maintenanceCancel = cancel
+	o.maintenanceDone = make(chan struct{})
+	go func() {
+		defer close(o.maintenanceDone)
+		o.maintainSessionLoop(ctx)
+	}()
+	return nil
 }
 
 func (o *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
@@ -133,20 +171,41 @@ func (o *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 	return newOutboundPacketConn(link, streamID, streamState), nil
 }
 
-func (o *Outbound) InterfaceUpdated() {}
+func (o *Outbound) InterfaceUpdated(ctx context.Context) {
+	o.invalidateSession(o.currentSession())
+}
+
+func (o *Outbound) SetKeepIdleConnections(keep bool) {
+	o.closeIdle.Store(!keep)
+	if !keep {
+		o.CloseIdleConnections()
+	}
+}
+
+func (o *Outbound) CloseIdleConnections() {
+	if link := o.currentSession(); link != nil {
+		link.closeIfIdle()
+	}
+}
 
 func (o *Outbound) Close() error {
+	o.sessionMu.Lock()
+	o.closed = true
 	if o.maintenanceCancel != nil {
 		o.maintenanceCancel()
 	}
-	o.sessionMu.Lock()
+	done := o.maintenanceDone
 	link := o.session
 	o.session = nil
 	o.sessionMu.Unlock()
+	var err error
 	if link != nil {
-		return link.close()
+		err = link.close()
 	}
-	return nil
+	if done != nil {
+		<-done
+	}
+	return err
 }
 
 func (o *Outbound) openStreamWithRetry(ctx context.Context, network uint8, destination M.Socksaddr) (*sessionConn, uint32, *streamState, error) {
@@ -173,6 +232,9 @@ func (o *Outbound) openStreamWithRetry(ctx context.Context, network uint8, desti
 func (o *Outbound) getOrCreateSession(ctx context.Context) (*sessionConn, error) {
 	o.sessionMu.Lock()
 	defer o.sessionMu.Unlock()
+	if o.closed {
+		return nil, net.ErrClosed
+	}
 	if o.session != nil && !o.session.closed.Load() {
 		return o.session, nil
 	}
@@ -188,7 +250,7 @@ func (o *Outbound) getOrCreateSession(ctx context.Context) (*sessionConn, error)
 	if resumeTicket != "" {
 		o.resumeTicket = resumeTicket
 	}
-	link.owner = o
+	link.owner.Store(o)
 	o.session = link
 	return link, nil
 }
@@ -220,8 +282,10 @@ func (o *Outbound) maintainSessionLoop(ctx context.Context) {
 			idle := link.idleDuration()
 			if idle >= defaultSessionIdleTimeout {
 				o.logger.DebugContext(ctx, "ATP session closed by idle timeout", "idle", idle.String())
-				o.invalidateSession(link)
-				continue
+				link.closeIfIdle()
+				if link.closed.Load() {
+					continue
+				}
 			}
 			if idle >= defaultSessionProbeInterval {
 				probeCtx, cancel := context.WithTimeout(ctx, defaultSessionProbeTimeout)

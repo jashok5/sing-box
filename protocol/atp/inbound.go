@@ -112,7 +112,7 @@ func (h *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		scope.Add(h.tlsConfig.Close)
 	}
 	if h.transport == "quic" {
-		if err := h.startQUIC(); err != nil {
+		if err := h.startQUIC(scope); err != nil {
 			return err
 		}
 		scope.Add(func() error {

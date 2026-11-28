@@ -18,7 +18,7 @@ import (
 type sessionConn struct {
 	conn       net.Conn
 	sessionID  uint64
-	owner      *Outbound
+	owner      atomic.Pointer[Outbound]
 	seq        atomic.Uint32
 	writeMu    sync.Mutex
 	streamID   atomic.Uint32
@@ -38,6 +38,7 @@ type streamState struct {
 	readCh      chan []byte
 	closeCh     chan struct{}
 	closeOnce   sync.Once
+	keepSession bool
 }
 
 func (s *sessionConn) openReader() error {
@@ -90,10 +91,13 @@ func (s *sessionConn) readLoop() {
 }
 
 func (s *sessionConn) notifyOwnerSessionLost() {
-	if s == nil || s.owner == nil {
+	if s == nil {
 		return
 	}
-	o := s.owner
+	o := s.owner.Load()
+	if o == nil {
+		return
+	}
 	o.sessionMu.Lock()
 	if o.session == s {
 		o.session = nil
@@ -134,7 +138,7 @@ func (s *sessionConn) open(ctx context.Context, network uint8, destination M.Soc
 		streamID = 2
 		s.streamID.Store(streamID)
 	}
-	st := &streamState{id: streamID, network: network, destination: destination, readCh: make(chan []byte, 64), closeCh: make(chan struct{})}
+	st := &streamState{id: streamID, network: network, destination: destination, readCh: make(chan []byte, 64), closeCh: make(chan struct{}), keepSession: adapter.KeepSessionFromContext(ctx)}
 	s.readerMu.Lock()
 	if s.closed.Load() {
 		s.readerMu.Unlock()
@@ -183,8 +187,10 @@ func (s *sessionConn) closeStream(streamID uint32) {
 	if st != nil {
 		st.closeOnce.Do(func() {
 			close(st.closeCh)
-			close(st.readCh)
 		})
+		if owner := s.owner.Load(); owner != nil && owner.closeIdle.Load() && !st.keepSession {
+			s.closeIfIdle()
+		}
 	}
 }
 
@@ -199,7 +205,6 @@ func (s *sessionConn) closeAllStreams() {
 		}
 		st.closeOnce.Do(func() {
 			close(st.closeCh)
-			close(st.readCh)
 		})
 	}
 }
@@ -208,6 +213,21 @@ func (s *sessionConn) close() error {
 	if !s.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	return s.finishClose()
+}
+
+// Mark the session closed while holding readerMu so a concurrent open cannot
+// attach a stream between the idle check and closing the connection.
+func (s *sessionConn) closeIfIdle() {
+	s.readerMu.Lock()
+	closed := len(s.streams) == 0 && s.closed.CompareAndSwap(false, true)
+	s.readerMu.Unlock()
+	if closed {
+		_ = s.finishClose()
+	}
+}
+
+func (s *sessionConn) finishClose() error {
 	s.notifyOwnerSessionLost()
 	s.closeAllStreams()
 	return s.conn.Close()

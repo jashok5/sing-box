@@ -45,7 +45,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	if err != nil {
 		return nil, err
 	}
-	outbound := &Outbound{
+	outbounds := &Outbound{
 		Adapter:    outbound.NewAdapterWithDialerOptions(C.TypeShadowsocksR, tag, options.Network.Build(), options.DialerOptions),
 		logger:     logger,
 		dialer:     outboundDialer,
@@ -58,7 +58,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	default:
 		cipher = options.Method
 	}
-	outbound.cipher, err = core.PickCipher(cipher, nil, options.Password)
+	outbounds.cipher, err = core.PickCipher(cipher, nil, options.Password)
 	if err != nil {
 		return nil, err
 	}
@@ -70,14 +70,14 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		ivSize = 0
 		key = core.Kdf(options.Password, 16)
 	} else {
-		streamCipher, ok := outbound.cipher.(*core.StreamCipher)
+		streamCipher, ok := outbounds.cipher.(*core.StreamCipher)
 		if !ok {
 			return nil, fmt.Errorf("%s is not none or a supported stream cipher in ssr", cipher)
 		}
 		ivSize = streamCipher.IVSize()
 		key = streamCipher.Key
 	}
-	obfs, obfsOverhead, err := obfs.PickObfs(options.Obfs, &obfs.Base{
+	pickObfs, obfsOverhead, err := obfs.PickObfs(options.Obfs, &obfs.Base{
 		Host:   options.Server,
 		Port:   int(options.ServerPort),
 		Key:    key,
@@ -87,7 +87,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	if err != nil {
 		return nil, E.Cause(err, "initialize obfs")
 	}
-	protocol, err := protocol.PickProtocol(options.Protocol, &protocol.Base{
+	pro, err := protocol.PickProtocol(options.Protocol, &protocol.Base{
 		Key:      key,
 		Overhead: obfsOverhead,
 		Param:    options.ProtocolParam,
@@ -95,9 +95,9 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	if err != nil {
 		return nil, E.Cause(err, "initialize protocol")
 	}
-	outbound.obfs = obfs
-	outbound.protocol = protocol
-	return outbound, nil
+	outbounds.obfs = pickObfs
+	outbounds.protocol = pro
+	return outbounds, nil
 }
 
 func (h *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {

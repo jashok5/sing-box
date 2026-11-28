@@ -13,11 +13,12 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
-func (h *Inbound) startQUIC() error {
+func (h *Inbound) startQUIC(scope *adapter.Scope) error {
 	udpConn, err := h.listener.ListenUDP()
 	if err != nil {
 		return err
 	}
+	scope.Add(h.listener.Close)
 	quicListener, err := qtls.Listen(udpConn, h.tlsConfig, &quic.Config{})
 	if err != nil {
 		return err

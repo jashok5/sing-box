@@ -2,8 +2,11 @@
 
 package atp
 
-import C "github.com/sagernet/sing-box/constant"
+import (
+	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
+)
 
-func (h *Inbound) startQUIC() error {
+func (h *Inbound) startQUIC(scope *adapter.Scope) error {
 	return C.ErrQUICNotIncluded
 }
