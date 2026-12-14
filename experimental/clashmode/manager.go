@@ -18,6 +18,7 @@ type Manager struct {
 	logger       log.Logger
 	dnsRouter    adapter.DNSRouter
 	mode         string
+	modeAccess   sync.RWMutex
 	modeList     []string
 	updateAccess sync.Mutex
 	updateHooks  []*observable.Subscriber[struct{}]
@@ -53,13 +54,17 @@ func (m *Manager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		if common.Any(m.modeList, func(it string) bool {
 			return strings.EqualFold(it, mode)
 		}) {
+			m.modeAccess.Lock()
 			m.mode = mode
+			m.modeAccess.Unlock()
 		}
 	}
 	return nil
 }
 
 func (m *Manager) Mode() string {
+	m.modeAccess.RLock()
+	defer m.modeAccess.RUnlock()
 	return m.mode
 }
 
@@ -82,10 +87,13 @@ func (m *Manager) SetMode(newMode string) {
 	if !common.Contains(m.modeList, newMode) {
 		return
 	}
+	m.modeAccess.Lock()
 	if newMode == m.mode {
+		m.modeAccess.Unlock()
 		return
 	}
 	m.mode = newMode
+	m.modeAccess.Unlock()
 	m.updateAccess.Lock()
 	for _, hook := range m.updateHooks {
 		hook.Emit(struct{}{})

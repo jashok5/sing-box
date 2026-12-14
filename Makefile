@@ -255,6 +255,16 @@ test_stdio:
 lib_android:
 	go run ./cmd/internal/build_libbox -target android
 
+# HarmonyOS C ABI wrapper, SDK/toolchain options: docs/harmony-build.md
+HARMONY_GO_VERSION ?= 1.27.5
+HARMONY_OUTPUT ?= build/harmony/arm64-v8a/libbox.so
+
+.PHONY: lib_harmony lib_ohos
+lib_harmony:
+	HARMONY_GO_VERSION="$(HARMONY_GO_VERSION)" HARMONY_TAGS="$(TAGS)" HARMONY_OUTPUT="$(HARMONY_OUTPUT)" bash scripts/build-harmony.sh
+
+lib_ohos: lib_harmony
+
 lib_apple:
 	go run ./cmd/internal/build_libbox -target apple
 
