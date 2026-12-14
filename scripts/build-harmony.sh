@@ -8,10 +8,16 @@ OUTPUT="${HARMONY_OUTPUT:-build/harmony/arm64-v8a/libbox.so}"
 fail() { echo "$*" >&2; exit 1; }
 [[ -x "$NATIVE_DIR/llvm/bin/aarch64-unknown-linux-ohos-clang" ]] || fail "Missing HarmonyOS native SDK: set OHOS_NATIVE_HOME."
 NATIVE_DIR="$(cd "$NATIVE_DIR" && pwd)"
+BUILD_DIR="$ROOT_DIR/build/harmony"
+mkdir -p "$BUILD_DIR"
+# Keep the copied Go toolchain out of the root module's package scan.
+if [[ ! -f "$BUILD_DIR/go.mod" ]]; then
+  printf '%s\n' 'module sing-box-harmony-build' > "$BUILD_DIR/go.mod"
+fi
 # 复制并修补固定版本的官方 Go，不修改系统工具链。
 export GOTOOLCHAIN="go${HARMONY_GO_VERSION:-1.27.5}"
 BASE_GOROOT="$(GOOS= GOARCH= go env GOROOT)"
-TOOLCHAIN="$ROOT_DIR/build/harmony/toolchain/$GOTOOLCHAIN-arm64"
+TOOLCHAIN="$BUILD_DIR/toolchain/$GOTOOLCHAIN-arm64"
 PATCH="$ROOT_DIR/scripts/harmony/patches/go-arm64.patch"
 if [[ ! -f "$TOOLCHAIN/.sing-box-patch" ]] || ! cmp -s "$PATCH" "$TOOLCHAIN/.sing-box-patch"; then
   [[ ! -e "$TOOLCHAIN" && ! -e "$TOOLCHAIN.tmp" ]] || fail "Stale toolchain: remove $TOOLCHAIN and $TOOLCHAIN.tmp before rebuilding."
@@ -31,7 +37,7 @@ export CGO_CFLAGS="${CGO_CFLAGS:-} -O2 -ftls-model=global-dynamic"
 python3 "$ROOT_DIR/scripts/prepare-harmony.py" "$GO_BIN"
 mkdir -p "$(dirname "$OUTPUT")"
 OUTPUT="$(cd "$(dirname "$OUTPUT")" && pwd)/$(basename "$OUTPUT")"
-STAGE="$ROOT_DIR/build/harmony/source"
+STAGE="$BUILD_DIR/source"
 cat > "$STAGE/exports.map" <<'MAP'
 { global: SBVersion; SBFree; SBCheck; SBStart; SBStop; SBStats; SBUpdateNetwork; SBReload; SBSelectOutbound; SBSetClashMode; SBURLTest; SBResetNetwork; SBGetSnapshot; SBSubscribe; SBNextEvent; SBUnsubscribe; SBStartAsync; SBCompleteTun; SBCancelStart; SBGetStartStatus; SBGetTunRequest; local: *; };
 MAP

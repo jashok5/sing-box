@@ -40,6 +40,7 @@ type Endpoint struct {
 	pause          pause.Manager
 	pauseCallback  *list.Element[pause.Callback]
 	stateAccess    sync.Mutex
+	resumeErr      common.TypedValue[error]
 }
 
 func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
@@ -266,6 +267,9 @@ func (e *Endpoint) DialContext(ctx context.Context, network string, destination 
 	if !destination.Addr.IsValid() {
 		return nil, E.Cause(os.ErrInvalid, "invalid non-IP destination")
 	}
+	if err := e.resumeErr.Load(); err != nil {
+		return nil, err
+	}
 	return e.tunDevice.DialContext(ctx, network, destination)
 }
 
@@ -273,7 +277,16 @@ func (e *Endpoint) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 	if !destination.Addr.IsValid() {
 		return nil, E.Cause(os.ErrInvalid, "invalid non-IP destination")
 	}
+	if err := e.resumeErr.Load(); err != nil {
+		return nil, err
+	}
 	return e.tunDevice.ListenPacket(ctx, destination)
+}
+
+func (e *Endpoint) upLocked() error {
+	err := e.device.Up()
+	e.resumeErr.Store(err)
+	return err
 }
 
 func (e *Endpoint) Close() error {
@@ -304,8 +317,13 @@ func (e *Endpoint) Lookup(address netip.Addr) *device.Peer {
 }
 
 func (e *Endpoint) BindUpdate() error {
-	if e.device == nil {
+	e.stateAccess.Lock()
+	defer e.stateAccess.Unlock()
+	if e.device == nil || e.pause != nil && e.pause.IsNetworkPaused() {
 		return nil
+	}
+	if e.resumeErr.Load() != nil {
+		return e.upLocked()
 	}
 	return e.device.BindUpdate()
 }
@@ -313,20 +331,20 @@ func (e *Endpoint) BindUpdate() error {
 func (e *Endpoint) onPauseUpdated(event int) {
 	switch event {
 	case pause.EventNetworkPause, pause.EventNetworkWake:
-		go e.updateNetworkPause()
+		go e.updateNetworkPause(event == pause.EventNetworkPause)
 	}
 }
 
-func (e *Endpoint) updateNetworkPause() {
+func (e *Endpoint) updateNetworkPause(paused bool) {
 	e.stateAccess.Lock()
 	defer e.stateAccess.Unlock()
-	if e.device == nil {
+	if e.device == nil || paused != e.pause.IsNetworkPaused() {
 		return
 	}
-	if e.pause.IsNetworkPaused() {
+	if paused {
 		e.device.Down()
 	} else {
-		e.device.Up()
+		e.upLocked()
 	}
 }
 
