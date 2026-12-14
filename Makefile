@@ -299,27 +299,3 @@ build_windows_amd64:
 
 build_windows_arm64:
 	go run ./cmd/internal/build_boxdd -target=windows/arm64 -output=sing-box-arm64-daemon.exe
-
-CC_LINUX_AMD64 ?= zig cc -target x86_64-linux-gnu.2.18 -O3 -s
-CXX_LINUX_AMD64 ?= zig c++ -target x86_64-linux-gnu.2.18 -O3 -s
-
-CC_LINUX_ARM64 ?= zig cc -target aarch64-linux-gnu.2.18 -O3 -s
-CXX_LINUX_ARM64 ?= zig c++ -target aarch64-linux-gnu.2.18 -O3 -s
-
-CC_WINDOWS_AMD64 ?= zig cc -target x86_64-windows-gnu -O3 -s
-CXX_WINDOWS_AMD64 ?= zig c++ -target x86_64-windows-gnu -O3 -s
-
-CC_WINDOWS_ARM64 ?= zig cc -target aarch64-windows-gnu -O3 -s
-CXX_WINDOWS_ARM64 ?= zig c++ -target aarch64-windows-gnu -O3 -s
-
-build_lib_linux:
-	mkdir -p $(LINUX_LIBBOX_OUTPUT_DIR)
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=1 CC="$(CC_LINUX_AMD64)" CXX="$(CXX_LINUX_AMD64)" go build $(PARAMS) -buildmode=c-shared -tags "$(TAGS)" -o $(LINUX_LIBBOX_OUTPUT_DIR)/sing-box-amd64.so ./cmd/libbox_cshared_linux
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC="$(CC_LINUX_ARM64)" CXX="$(CXX_LINUX_ARM64)" go build $(PARAMS) -buildmode=c-shared -tags "$(TAGS)" -o $(LINUX_LIBBOX_OUTPUT_DIR)/sing-box-arm64.so ./cmd/libbox_cshared_linux
-
-build_lib_windows:
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC="$(CC_WINDOWS_AMD64)" CXX="$(CXX_WINDOWS_AMD64)" go build $(PARAMS) -buildmode=c-shared -tags "$(WIN_TAGS)" -o sing-box-amd64.dll ./cmd/libbox_cshared_windows
-	GOOS=windows GOARCH=arm64 CGO_ENABLED=1 CC="$(CC_WINDOWS_ARM64)" CXX="$(CXX_WINDOWS_ARM64)" go build $(PARAMS) -buildmode=c-shared -tags "$(WIN_TAGS)" -o sing-box-arm64.dll ./cmd/libbox_cshared_windows
-
-%:
-	@:
